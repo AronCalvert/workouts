@@ -99,6 +99,9 @@ class Database:
         for stmt in [
             "ALTER TABLE exercises ADD COLUMN superset_group INTEGER DEFAULT NULL",
             "ALTER TABLE performed_sets ADD COLUMN notes TEXT",
+            # Soft delete, so deleting from a plan keeps history.
+            "ALTER TABLE workouts ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE exercises ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
         ]:
             try:
                 self._conn.execute(stmt)
@@ -146,8 +149,9 @@ class Database:
                    COUNT(DISTINCT e.id) AS exercise_count,
                    COUNT(s.id)          AS set_count
             FROM workouts w
-            LEFT JOIN exercises e ON e.workout_id = w.id
+            LEFT JOIN exercises e ON e.workout_id = w.id AND e.archived = 0
             LEFT JOIN sets s      ON s.exercise_id = e.id
+            WHERE w.archived = 0
             GROUP BY w.id
             ORDER BY w.created_at DESC, w.id DESC
             """
@@ -164,7 +168,7 @@ class Database:
 
     def get_workout_plan(self, workout_id: int) -> WorkoutPlan | None:
         w = self._conn.execute(
-            "SELECT id, name FROM workouts WHERE id = ?", (workout_id,)
+            "SELECT id, name FROM workouts WHERE id = ? AND archived = 0", (workout_id,)
         ).fetchone()
         if w is None:
             return None
@@ -173,7 +177,7 @@ class Database:
             self._row_to_exercise(r)
             for r in self._conn.execute(
                 "SELECT id, name, exercise_type, order_index, rest_seconds, timed_seconds, superset_group"
-                " FROM exercises WHERE workout_id = ? ORDER BY order_index ASC",
+                " FROM exercises WHERE workout_id = ? AND archived = 0 ORDER BY order_index ASC",
                 (workout_id,),
             ).fetchall()
         ]
@@ -181,7 +185,7 @@ class Database:
         sets_by_exercise_id: dict[int, list[SetPlan]] = {}
         for r in self._conn.execute(
             "SELECT id, exercise_id, order_index, target_reps, target_weight_kg"
-            " FROM sets WHERE exercise_id IN (SELECT id FROM exercises WHERE workout_id = ?)"
+            " FROM sets WHERE exercise_id IN (SELECT id FROM exercises WHERE workout_id = ? AND archived = 0)"
             " ORDER BY exercise_id ASC, order_index ASC",
             (workout_id,),
         ).fetchall():
@@ -199,7 +203,7 @@ class Database:
     ) -> tuple[ExercisePlan, list[SetPlan]] | None:
         row = self._conn.execute(
             "SELECT id, workout_id, name, exercise_type, order_index, rest_seconds, timed_seconds, superset_group"
-            " FROM exercises WHERE id = ?",
+            " FROM exercises WHERE id = ? AND archived = 0",
             (exercise_id,),
         ).fetchone()
         if row is None:
@@ -225,7 +229,7 @@ class Database:
             FROM performed_sets ps
             JOIN exercises e ON e.id = ps.exercise_id
             WHERE ps.session_id = ? AND ps.completed = 1
-            ORDER BY e.order_index ASC, ps.order_index ASC
+            ORDER BY e.order_index ASC, e.id ASC, ps.order_index ASC
             """,
             (session_id,),
         )
@@ -285,7 +289,7 @@ class Database:
         if not name:
             raise ValueError("Workout name is required")
         if not self._conn.execute(
-            "SELECT id FROM workouts WHERE id = ?", (workout_id,)
+            "SELECT id FROM workouts WHERE id = ? AND archived = 0", (workout_id,)
         ).fetchone():
             raise ValueError("Workout not found")
         with self._conn:
@@ -384,7 +388,7 @@ class Database:
         order_index = (
             int(
                 self._conn.execute(
-                    "SELECT COALESCE(MAX(order_index), -1) AS m FROM exercises WHERE workout_id = ?",
+                    "SELECT COALESCE(MAX(order_index), -1) AS m FROM exercises WHERE workout_id = ? AND archived = 0",
                     (workout_id,),
                 ).fetchone()["m"]
             )
@@ -415,7 +419,7 @@ class Database:
         set_configs: list[tuple[int | None, float | None]],
     ) -> None:
         if not self._conn.execute(
-            "SELECT id FROM exercises WHERE id = ?", (exercise_id,)
+            "SELECT id FROM exercises WHERE id = ? AND archived = 0", (exercise_id,)
         ).fetchone():
             raise ValueError("Exercise not found")
         name, validated_configs, ts = self._validate_exercise(
@@ -437,7 +441,7 @@ class Database:
     ) -> None:
 
         rows = self._conn.execute(
-            "SELECT id, superset_group FROM exercises WHERE workout_id = ? ORDER BY order_index ASC",
+            "SELECT id, superset_group FROM exercises WHERE workout_id = ? AND archived = 0 ORDER BY order_index ASC",
             (workout_id,),
         ).fetchall()
         ids = [int(r["id"]) for r in rows]
@@ -467,11 +471,11 @@ class Database:
         self, workout_id: int, exercise_id_a: int, exercise_id_b: int
     ) -> None:
         a = self._conn.execute(
-            "SELECT order_index FROM exercises WHERE id = ? AND workout_id = ?",
+            "SELECT order_index FROM exercises WHERE id = ? AND workout_id = ? AND archived = 0",
             (exercise_id_a, workout_id),
         ).fetchone()
         b = self._conn.execute(
-            "SELECT order_index FROM exercises WHERE id = ? AND workout_id = ?",
+            "SELECT order_index FROM exercises WHERE id = ? AND workout_id = ? AND archived = 0",
             (exercise_id_b, workout_id),
         ).fetchone()
         if a is None or b is None:
@@ -488,20 +492,27 @@ class Database:
 
     def delete_workout(self, workout_id: int) -> None:
         if not self._conn.execute(
-            "SELECT id FROM workouts WHERE id = ?", (workout_id,)
+            "SELECT id FROM workouts WHERE id = ? AND archived = 0", (workout_id,)
         ).fetchone():
             raise ValueError("Workout not found")
         with self._conn:
-            self._conn.execute("DELETE FROM workouts WHERE id = ?", (workout_id,))
+            # Archive instead of delete to keep history.
+            self._conn.execute(
+                "UPDATE workouts SET archived = 1 WHERE id = ?", (workout_id,)
+            )
 
     def delete_exercise_from_workout(self, workout_id: int, exercise_id: int) -> None:
         if not self._conn.execute(
-            "SELECT id FROM exercises WHERE id = ? AND workout_id = ?",
+            "SELECT id FROM exercises WHERE id = ? AND workout_id = ? AND archived = 0",
             (exercise_id, workout_id),
         ).fetchone():
             raise ValueError("Exercise not found in this workout")
         with self._conn:
-            self._conn.execute("DELETE FROM exercises WHERE id = ?", (exercise_id,))
+            # Archive instead of delete to keep history.
+            self._conn.execute(
+                "UPDATE exercises SET archived = 1, superset_group = NULL WHERE id = ?",
+                (exercise_id,),
+            )
             # Unlink any exercises whose superset group now has only one member
             self._conn.execute(
                 """
@@ -510,7 +521,7 @@ class Database:
                   AND superset_group IS NOT NULL
                   AND superset_group IN (
                     SELECT superset_group FROM exercises
-                    WHERE workout_id = ?
+                    WHERE workout_id = ? AND archived = 0
                     GROUP BY superset_group
                     HAVING COUNT(*) < 2
                   )
@@ -519,7 +530,8 @@ class Database:
             )
             for i, r in enumerate(
                 self._conn.execute(
-                    "SELECT id FROM exercises WHERE workout_id = ? ORDER BY order_index ASC",
+                    "SELECT id FROM exercises WHERE workout_id = ? AND archived = 0"
+                    " ORDER BY order_index ASC",
                     (workout_id,),
                 ).fetchall()
             ):
@@ -536,7 +548,7 @@ class Database:
             raise ValueError("Need at least 2 exercises for a superset")
         for eid in exercise_ids:
             row = self._conn.execute(
-                "SELECT superset_group FROM exercises WHERE id = ? AND workout_id = ?",
+                "SELECT superset_group FROM exercises WHERE id = ? AND workout_id = ? AND archived = 0",
                 (eid, workout_id),
             ).fetchone()
             if row is None:
@@ -544,7 +556,7 @@ class Database:
         existing_group: int | None = None
         for eid in exercise_ids:
             row = self._conn.execute(
-                "SELECT superset_group FROM exercises WHERE id = ? AND workout_id = ?",
+                "SELECT superset_group FROM exercises WHERE id = ? AND workout_id = ? AND archived = 0",
                 (eid, workout_id),
             ).fetchone()
             if row["superset_group"] is not None:
@@ -577,7 +589,7 @@ class Database:
                   AND superset_group IS NOT NULL
                   AND superset_group IN (
                     SELECT superset_group FROM exercises
-                    WHERE workout_id = ?
+                    WHERE workout_id = ? AND archived = 0
                     GROUP BY superset_group
                     HAVING COUNT(*) < 2
                   )
@@ -585,12 +597,28 @@ class Database:
                 (workout_id, workout_id),
             )
 
+    def set_superset_rest(
+        self, workout_id: int, exercise_id: int, rest_seconds: int
+    ) -> None:
+        """Apply one rest time to every exercise in this exercise's superset."""
+        rest_seconds = max(0, min(600, int(rest_seconds)))
+        with self._conn:
+            self._conn.execute(
+                """
+                UPDATE exercises SET rest_seconds = ?
+                WHERE workout_id = ? AND archived = 0
+                  AND superset_group = (SELECT superset_group FROM exercises WHERE id = ?)
+                """,
+                (rest_seconds, workout_id, exercise_id),
+            )
+
     def consolidate_superset(self, workout_id: int, exercise_ids: list[int]) -> None:
         """Reorder exercises so all superset members are contiguous, anchored at the
         position of whichever member currently appears first in the workout order."""
         member_set = set(exercise_ids)
         rows = self._conn.execute(
-            "SELECT id FROM exercises WHERE workout_id = ? ORDER BY order_index ASC",
+            "SELECT id FROM exercises WHERE workout_id = ? AND archived = 0"
+            " ORDER BY order_index ASC",
             (workout_id,),
         ).fetchall()
         ids = [int(r["id"]) for r in rows]
@@ -703,6 +731,32 @@ class Database:
                 (_now(), session_id),
             )
 
+    def finish_or_discard_session(self, session_id: int) -> None:
+        """Finish the session if any set was logged, otherwise delete it."""
+        with self._conn:
+            has_sets = self._conn.execute(
+                "SELECT 1 FROM performed_sets WHERE session_id = ? AND completed = 1 LIMIT 1",
+                (session_id,),
+            ).fetchone()
+            if has_sets:
+                self._conn.execute(
+                    "UPDATE workout_sessions SET finished_at = ?"
+                    " WHERE id = ? AND finished_at IS NULL",
+                    (_now(), session_id),
+                )
+            else:
+                self._conn.execute(
+                    "DELETE FROM workout_sessions WHERE id = ? AND finished_at IS NULL",
+                    (session_id,),
+                )
+
+    def recover_unfinished_sessions(self) -> None:
+        """Close sessions left open by a crash or forced quit."""
+        for r in self._conn.execute(
+            "SELECT id FROM workout_sessions WHERE finished_at IS NULL"
+        ).fetchall():
+            self.finish_or_discard_session(int(r["id"]))
+
     def set_performed_set(
         self,
         *,
@@ -779,18 +833,27 @@ def default_db_path(app_id: str) -> Path:
     return base / app_id.replace("/", "_") / "workouts.db"
 
 
+class DatabaseOpenError(RuntimeError):
+    """The database file could not be opened or initialised."""
+
+    def __init__(self, path: Path, cause: Exception) -> None:
+        super().__init__(f"Cannot open database at {path}: {cause}")
+        self.path = path
+        self.cause = cause
+
+
 def open_default_db(app_id: str) -> Database:
+    # No fallback location: silently using a second database would split the
+    # user's data between two files. Callers should report the error instead.
     path = default_db_path(app_id)
+    db: Database | None = None
     try:
         db = Database(path)
-    except PermissionError:
-        import sys
-        fallback = Path.cwd() / ".data" / "workouts.db"
-        print(
-            f"Warning: cannot open database at {path!r}, "
-            f"falling back to {fallback!r}.",
-            file=sys.stderr,
-        )
-        db = Database(fallback)
-    db.init_schema()
+        db.init_schema()
+        # No workout is running yet, so any open session was interrupted.
+        db.recover_unfinished_sessions()
+    except (sqlite3.Error, OSError) as exc:
+        if db is not None:
+            db.close()
+        raise DatabaseOpenError(path, exc) from exc
     return db

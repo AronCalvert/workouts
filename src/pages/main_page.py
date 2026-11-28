@@ -8,6 +8,7 @@ gi.require_version("Gtk", "4.0")
 
 from gi.repository import Adw, Gio, GObject, Gtk
 
+from .. import __version__
 from .progress_page import HistoryPage
 from ..ui_utils import (
     clear_container,
@@ -171,12 +172,10 @@ class MainPage(Adw.NavigationPage):
             ex_label = f"{w.exercise_count} exercise{'s' if w.exercise_count != 1 else ''}"
             set_label = f"{w.set_count} set{'s' if w.set_count != 1 else ''}"
             row = Adw.ActionRow(title=w.name, subtitle=f"{ex_label} \u2022 {set_label}", use_markup=False)
-            gesture = Gtk.GestureClick()
-            gesture.connect(
-                "released",
-                lambda _g, _n, _x, _y, wid=w.id: self.emit("workout-activated", wid),
+            row.set_activatable(True)
+            row.connect(
+                "activated", lambda _r, wid=w.id: self.emit("workout-activated", wid)
             )
-            row.add_controller(gesture)
 
             action_group = Gio.SimpleActionGroup()
             rename_action = Gio.SimpleAction.new("rename", None)
@@ -296,7 +295,8 @@ class MainPage(Adw.NavigationPage):
         dialog = Adw.AlertDialog()
         dialog.set_heading("Delete Workout")
         dialog.set_body(
-            f"Delete workout \u2018{workout_name}\u2019 and all associated data? This cannot be undone."
+            f"Delete workout \u2018{workout_name}\u2019? This cannot be undone. "
+            "Past sessions stay in your history."
         )
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("delete", "Delete")
@@ -348,7 +348,7 @@ class MainPage(Adw.NavigationPage):
             application_name="Workouts",
             application_icon="io.github.AronCalvert.Workouts",
             developer_name="Aron Calvert",
-            version="0.1.0",
+            version=__version__,
             website="https://github.com/AronCalvert/workouts",
             issue_url="https://github.com/AronCalvert/workouts/issues",
             license_type=Gtk.License.GPL_3_0,
@@ -358,10 +358,8 @@ class MainPage(Adw.NavigationPage):
     def _show_keyboard_shortcuts(self) -> None:
         ui_file = Path(__file__).parents[2] / "data" / "ui" / "shortcuts.ui"
         builder = Gtk.Builder.new_from_file(str(ui_file))
-        win = builder.get_object("shortcuts_win")
-        win.set_transient_for(self.get_root())
-        win.set_modal(True)
-        win.present()
+        dialog = builder.get_object("shortcuts_dialog")
+        present_dialog(dialog, self)
 
     def _on_add_workout_clicked(self, _btn: Gtk.Button) -> None:
         dialog = Adw.AlertDialog()

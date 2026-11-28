@@ -7,9 +7,9 @@ import gi
 gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 
-from gi.repository import Adw, Gio
+from gi.repository import Adw, Gio, GLib
 
-from .db import open_default_db
+from .db import DatabaseOpenError, open_default_db
 from .prefs import Preferences
 from .window import MainWindow
 
@@ -40,15 +40,46 @@ class WorkoutApp(Adw.Application):
     def do_startup(self) -> None:
         Adw.Application.do_startup(self)
         quit_action = Gio.SimpleAction.new("quit", None)
-        quit_action.connect("activate", lambda *_: self.quit())
+        quit_action.connect("activate", self._on_quit)
         self.add_action(quit_action)
         self.set_accels_for_action("app.quit", ["<Control>q"])
+
+    def _on_quit(self, *_args) -> None:
+        # Close windows so they can confirm before quitting.
+        windows = self.get_windows()
+        if not windows:
+            self.quit()
+        for win in windows:
+            win.close()
 
     def do_activate(self) -> None:
         win = self.props.active_window
         if win is None:
-            win = MainWindow(self)
+            try:
+                self.db
+            except DatabaseOpenError as exc:
+                win = self._build_db_error_window(exc)
+            else:
+                win = MainWindow(self)
         win.present()
+
+    def _build_db_error_window(self, exc: DatabaseOpenError) -> Adw.ApplicationWindow:
+        print(exc, file=sys.stderr)
+        status = Adw.StatusPage(
+            icon_name="dialog-error-symbolic",
+            title="Can\u2019t Open Your Workout Data",
+            # The description is Pango markup, so escape the path and error text.
+            description=GLib.markup_escape_text(
+                f"The database at {exc.path} could not be opened.\n\n{exc.cause}"
+            ),
+        )
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(Adw.HeaderBar())
+        toolbar.set_content(status)
+        win = Adw.ApplicationWindow(application=self, title="Workouts")
+        win.set_default_size(600, 400)
+        win.set_content(toolbar)
+        return win
 
     def do_shutdown(self) -> None:
         if self._db is not None:

@@ -1,14 +1,16 @@
-desktop_file = install_data(
-  'io.github.AronCalvert.Workouts.desktop.in',
-  rename: 'io.github.AronCalvert.Workouts.desktop',
+# Copied into the build dir (rather than install_data + rename) so the tests
+# below can validate the file under its real name.
+desktop_file = configure_file(
+  input: 'io.github.AronCalvert.Workouts.desktop.in',
+  output: 'io.github.AronCalvert.Workouts.desktop',
+  copy: true,
+  install: true,
   install_dir: get_option('datadir') / 'applications',
 )
 
 desktop_utils = find_program('desktop-file-validate', required: false)
 if desktop_utils.found()
-  test('Validate desktop file', desktop_utils,
-    args: [get_option('datadir') / 'applications' / 'io.github.AronCalvert.Workouts.desktop'],
-  )
+  test('Validate desktop file', desktop_utils, args: [desktop_file])
 endif
 
 install_data(
@@ -21,9 +23,11 @@ install_data(
   install_dir: get_option('datadir') / 'icons/hicolor/symbolic/apps',
 )
 
-metainfo_file = install_data(
-  'io.github.AronCalvert.Workouts.metainfo.xml.in',
-  rename: 'io.github.AronCalvert.Workouts.metainfo.xml',
+metainfo_file = configure_file(
+  input: 'io.github.AronCalvert.Workouts.metainfo.xml.in',
+  output: 'io.github.AronCalvert.Workouts.metainfo.xml',
+  copy: true,
+  install: true,
   install_dir: get_option('datadir') / 'metainfo',
 )
 
@@ -37,14 +41,20 @@ install_data(
   install_dir: get_option('datadir') / 'metainfo/screenshots',
 )
 
-appstream_util = find_program('appstream-util', required: false)
-if appstream_util.found()
-  test('Validate metainfo file', appstream_util,
-    args: ['validate', get_option('datadir') / 'metainfo' / 'io.github.AronCalvert.Workouts.metainfo.xml'],
+# appstreamcli replaces the deprecated appstream-util.
+appstreamcli = find_program('appstreamcli', required: false)
+if appstreamcli.found()
+  test('Validate metainfo file', appstreamcli,
+    args: ['validate', '--no-net', '--explain', metainfo_file],
   )
 endif
 
 install_data(
   'io.github.AronCalvert.Workouts.gschema.xml',
   install_dir: get_option('datadir') / 'glib-2.0/schemas',
+)
+
+install_data(
+  'ui/shortcuts.ui',
+  install_dir: pkgdatadir / 'data/ui',
 )

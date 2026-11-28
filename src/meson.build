@@ -14,5 +14,13 @@ install_data(workouts_sources,
   install_dir: pkgdatadir / 'workouts',
 )
 
+configure_file(
+  input: '_version.py.in',
+  output: '_version.py',
+  configuration: conf,
+  install: true,
+  install_dir: pkgdatadir / 'workouts',
+)
+
 subdir('pages')
 subdir('widgets')

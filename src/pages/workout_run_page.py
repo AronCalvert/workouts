@@ -124,7 +124,9 @@ class WorkoutRunPage(Adw.NavigationPage):
         self._reps_row: Adw.SpinRow | None = None
         self._weight_row: Adw.SpinRow | None = None
         self._notes_row: Adw.EntryRow | None = None
-        self._last_logged: dict[int, tuple[int, float | None]] = {}
+        # exercise id -> (set plan, reps, weight_kg) of the last set logged this session
+        self._last_logged: dict[int, tuple[SetPlan, int, float | None]] = {}
+        self._ended = False
 
         header = Adw.HeaderBar()
 
@@ -352,13 +354,17 @@ class WorkoutRunPage(Adw.NavigationPage):
             self._active_btns.set_visible(True)
             self._hold_timer.set_visible(False)
             self._skip_hold_btn.set_visible(False)
+            default_reps = cur_set.target_reps or 0
+            default_weight_kg = cur_set.target_weight_kg or 0.0
             last = self._last_logged.get(ex.id)
-            default_reps = last[0] if last is not None else (cur_set.target_reps or 0)
-            default_weight_kg = (
-                (last[1] or 0.0)
-                if last is not None
-                else (cur_set.target_weight_kg or 0.0)
-            )
+            if last is not None:
+                # Carry over what was logged only where the plan repeats the
+                # previous set's target; otherwise follow the plan (e.g. pyramids).
+                prev_plan, last_reps, last_weight = last
+                if cur_set.target_reps == prev_plan.target_reps:
+                    default_reps = last_reps
+                if cur_set.target_weight_kg == prev_plan.target_weight_kg:
+                    default_weight_kg = last_weight or 0.0
 
             reps_adj = Gtk.Adjustment(
                 value=float(default_reps),
@@ -405,26 +411,41 @@ class WorkoutRunPage(Adw.NavigationPage):
         self._rest_timer.start()
         self._show_section(self._rest_section)
 
-    def _end_session(self) -> None:
+    def is_in_progress(self) -> bool:
+        return not self._ended
+
+    def save_and_stop(self) -> None:
+        """Save logged sets and stop, without showing the summary."""
+        if self._ended:
+            return
+        self._ended = True
         self._hold_timer.reset()
         self._rest_timer.reset()
-        self._db.finish_session(self._session_id)
-        sound.play("complete")
-        self._populate_summary()
+        self._db.finish_or_discard_session(self._session_id)
+
+    def _end_session(self) -> None:
+        self._ended = True
+        self._hold_timer.reset()
+        self._rest_timer.reset()
+        # A session with nothing logged is discarded rather than kept as empty history.
+        self._db.finish_or_discard_session(self._session_id)
+        if self._populate_summary():
+            sound.play("complete")
         self._show_section(self._complete_section)
         self._finish_btn.set_visible(False)
 
-    def _populate_summary(self) -> None:
+    def _populate_summary(self) -> bool:
+        """Fill the summary; returns whether any sets were logged."""
         clear_container(self._summary_container)
         lines = self._db.get_session_performed_lines(self._session_id)
 
         if not lines:
             empty_list = create_boxed_listbox()
             row = Adw.ActionRow(title="No sets logged")
-            row.set_subtitle("No sets were completed during this session.")
+            row.set_subtitle("Nothing was saved to your history.")
             empty_list.append(row)
             self._summary_container.append(empty_list)
-            return
+            return False
 
         groups = group_session_lines(lines)
 
@@ -459,6 +480,7 @@ class WorkoutRunPage(Adw.NavigationPage):
             vol_row.set_subtitle(f"{vol_display:g} {self._prefs.weight_label}")
             vol_list.append(vol_row)
             self._summary_container.append(vol_list)
+        return True
 
     def _on_hold_finished(self, _timer: CountdownTimer) -> None:
         if self._step_index >= len(self._steps):
@@ -518,7 +540,7 @@ class WorkoutRunPage(Adw.NavigationPage):
             reps = int(self._reps_row.get_value())
             w = float(self._weight_row.get_value())
             weight = None if w <= 0.0 else self._prefs.display_to_kg(w)
-            self._last_logged[ex.id] = (reps, weight)
+            self._last_logged[ex.id] = (cur_set, reps, weight)
 
         notes_text = self._notes_row.get_text().strip() if self._notes_row else ""
         self._db.set_performed_set(
@@ -559,8 +581,10 @@ class WorkoutRunPage(Adw.NavigationPage):
         self._render_current()
 
     def _on_finish_clicked(self, _btn: Gtk.Button) -> None:
-        self._hold_timer.pause()
-        self._rest_timer.pause()
+        # Remember which timers were running so Cancel doesn't resume one the user paused.
+        running = [t for t in (self._hold_timer, self._rest_timer) if t.is_running()]
+        for t in running:
+            t.pause()
         dialog = Adw.AlertDialog()
         dialog.set_heading("Finish Workout?")
         dialog.set_body("Any remaining sets will not be logged. This cannot be undone.")
@@ -574,8 +598,8 @@ class WorkoutRunPage(Adw.NavigationPage):
             if r == "finish":
                 self._end_session()
             else:
-                self._hold_timer.resume()
-                self._rest_timer.resume()
+                for t in running:
+                    t.resume()
 
         dialog.connect("response", on_response)
         present_dialog(dialog, self)

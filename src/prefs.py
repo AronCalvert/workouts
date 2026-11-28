@@ -29,14 +29,17 @@ class Preferences:
             raise ValueError("weight_unit must be 'kg' or 'lbs'")
         self._settings.set_string("weight-unit", value)
 
+    # Store full-precision kg and round only for display, so lbs don't drift.
+    _LBS_PER_KG = 2.20462
+
     def kg_to_display(self, kg: float) -> float:
         if self.weight_unit == "lbs":
-            return round(kg * 2.20462, 1)
-        return kg
+            return round(kg * self._LBS_PER_KG, 1)
+        return round(kg, 1)
 
     def display_to_kg(self, value: float) -> float:
         if self.weight_unit == "lbs":
-            return round(value / 2.20462, 1)
+            return round(value / self._LBS_PER_KG, 6)
         return value
 
     @property

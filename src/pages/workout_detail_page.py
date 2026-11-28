@@ -282,6 +282,7 @@ class WorkoutDetailPage(Adw.NavigationPage):
         rest_row = Adw.SpinRow(
             title="Rest Between Sets (seconds)", adjustment=rest_adj, digits=0
         )
+        rest_row.set_subtitle("Shared by all exercises in a superset")
 
         sets_adj = Gtk.Adjustment(value=len(init), lower=1, upper=20, step_increment=1)
         sets_row = Adw.SpinRow(title="Number of Sets", adjustment=sets_adj, digits=0)
@@ -508,7 +509,8 @@ class WorkoutDetailPage(Adw.NavigationPage):
         dialog = Adw.AlertDialog()
         dialog.set_heading("Remove Exercise?")
         dialog.set_body(
-            "This cannot be undone. Planned sets for this exercise will be removed from the workout."
+            "This exercise and its planned sets will be removed from the workout. "
+            "Sets you've already logged stay in your history."
         )
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("delete", "Remove")
@@ -574,6 +576,13 @@ class WorkoutDetailPage(Adw.NavigationPage):
                 inner_row = Adw.ActionRow(title=other.name, use_markup=False)
                 inner_row.set_activatable_widget(cb)
                 inner_row.add_suffix(cb)
+                # Don't let one edit silently break up a different superset.
+                if (
+                    other.superset_group is not None
+                    and other.superset_group != current_group
+                ):
+                    inner_row.set_subtitle("In another superset")
+                    inner_row.set_sensitive(False)
                 ss_inner_list.append(inner_row)
                 superset_checks.append((other.id, cb))
 
@@ -648,19 +657,11 @@ class WorkoutDetailPage(Adw.NavigationPage):
                     eid for eid, cb in superset_checks if cb.get_active()
                 }
                 if new_superset_ids != current_superset_ids:
-                    if current_group is not None:
+                    # Dissolve the old group fully so unticked members don't stay linked.
+                    for old_id in {exercise_id} | current_superset_ids:
                         self._db.unlink_exercise_from_superset(
-                            self._workout_id, exercise_id
+                            self._workout_id, old_id
                         )
-                    for new_id in new_superset_ids:
-                        new_ex = next(
-                            (ex for ex in self._plan.exercises if ex.id == new_id),
-                            None,
-                        )
-                        if new_ex and new_ex.superset_group is not None:
-                            self._db.unlink_exercise_from_superset(
-                                self._workout_id, new_id
-                            )
                     if new_superset_ids:
                         all_member_ids = [exercise_id] + list(new_superset_ids)
                         self._db.set_exercises_as_superset(
@@ -668,6 +669,9 @@ class WorkoutDetailPage(Adw.NavigationPage):
                         )
                         self._db.consolidate_superset(self._workout_id, all_member_ids)
 
+            self._db.set_superset_rest(
+                self._workout_id, exercise_id, int(f.rest_adj.get_value())
+            )
             self._reload()
 
         dialog.connect("response", on_response)

@@ -27,6 +27,9 @@ class MainWindow(Adw.ApplicationWindow):
         self._nav.push(self._main_page)
         self._nav.connect("popped", self._on_nav_popped)
 
+        self._allow_close = False
+        self.connect("close-request", self._on_close_request)
+
     @property
     def db(self):
         return self.get_application().db
@@ -56,3 +59,34 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _on_run_finished(self, _page: WorkoutRunPage) -> None:
         self._nav.pop_to_page(self._main_page)
+
+    def _on_close_request(self, _win: Adw.ApplicationWindow) -> bool:
+        run = self._nav.get_visible_page()
+        if (
+            self._allow_close
+            or not isinstance(run, WorkoutRunPage)
+            or not run.is_in_progress()
+        ):
+            return False
+
+        dialog = Adw.AlertDialog()
+        dialog.set_heading("Quit During Workout?")
+        dialog.set_body(
+            "The sets you've logged so far will be saved to your history."
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("quit", "Save and Quit")
+        dialog.set_response_appearance("quit", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+
+        def on_response(_d: Adw.AlertDialog, response: str) -> None:
+            if response != "quit":
+                return
+            run.save_and_stop()
+            self._allow_close = True
+            self.close()
+
+        dialog.connect("response", on_response)
+        dialog.present(self)
+        return True
