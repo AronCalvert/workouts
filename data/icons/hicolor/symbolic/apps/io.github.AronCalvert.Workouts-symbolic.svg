@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
-  <rect x="0.5" y="3.5" width="3" height="9" rx="1" fill="currentColor"/>
-  <rect x="3.5" y="6.5" width="9" height="3" fill="currentColor"/>
-  <rect x="12.5" y="3.5" width="3" height="9" rx="1" fill="currentColor"/>
+<!-- Workouts symbolic icon: dumbbell. 16x16 with a 1px margin, pixel-aligned filled shapes,
+     orthogonal view (no perspective), monochrome so GTK can recolor it. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <g fill="#222222">
+    <rect x="1" y="5" width="2" height="6" rx="1"/>
+    <rect x="3" y="2" width="3" height="12" rx="1"/>
+    <rect x="6" y="7" width="4" height="2"/>
+    <rect x="10" y="2" width="3" height="12" rx="1"/>
+    <rect x="13" y="5" width="2" height="6" rx="1"/>
+  </g>
 </svg>
