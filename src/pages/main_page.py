@@ -121,11 +121,22 @@ class MainPage(Adw.NavigationPage):
         toolbar.add_top_bar(header)
         toolbar.set_content(self._toast_overlay)
 
+        self._switcher_bar = Adw.ViewSwitcherBar()
+        self._switcher_bar.set_stack(self._stack)
+        toolbar.add_bottom_bar(self._switcher_bar)
+        self._header = header
+
         self.set_child(toolbar)
 
     @property
     def db(self):
         return self._app.db
+
+    def set_narrow(self, narrow: bool) -> None:
+        """Move the view switcher to the bottom of the window when narrow."""
+        # Without a title widget the header bar shows the page title.
+        self._header.set_title_widget(None if narrow else self._stack_switcher)
+        self._switcher_bar.set_reveal(narrow)
 
     def _show_error(self, message: str) -> None:
         self._toast_overlay.add_toast(Adw.Toast(title=message))

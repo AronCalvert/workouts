@@ -7,7 +7,7 @@ import gi
 gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 
-from gi.repository import Adw, Gdk, GLib, GObject, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from ..models import SetPlan
 
@@ -84,6 +84,14 @@ class WorkoutDetailPage(Adw.NavigationPage):
         clamp.set_vexpand(True)
         clamp.set_child(self._body)
 
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        # Use an explicit viewport so reloads can control scrolling to the focus.
+        self._viewport = Gtk.Viewport()
+        self._viewport.set_scroll_to_focus(True)
+        self._viewport.set_child(clamp)
+        scroll.set_child(self._viewport)
+
         self._empty_page = Adw.StatusPage(
             title="No Exercises Yet",
             description="Add your first exercise using the \u201c+\u201d button above.",
@@ -93,7 +101,7 @@ class WorkoutDetailPage(Adw.NavigationPage):
         self._exercises_stack = Gtk.Stack()
         self._exercises_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self._exercises_stack.set_vexpand(True)
-        self._exercises_stack.add_named(clamp, "list")
+        self._exercises_stack.add_named(scroll, "list")
         self._exercises_stack.add_named(self._empty_page, "empty")
 
         self._toast_overlay = Adw.ToastOverlay()
@@ -104,6 +112,8 @@ class WorkoutDetailPage(Adw.NavigationPage):
         toolbar.set_content(self._toast_overlay)
         self.set_child(toolbar)
         self._plan = None
+        self._rows: dict[int, Adw.ActionRow] = {}
+        self._pending_focus_id: int | None = None
         GLib.idle_add(self._reload)
 
         global _css_registered
@@ -136,8 +146,54 @@ class WorkoutDetailPage(Adw.NavigationPage):
     def _show_error(self, message: str) -> None:
         self._toast_overlay.add_toast(Adw.Toast(title=message))
 
-    def _reload(self) -> None:
+    def _reload(self, focus_id: int | None = None) -> None:
+        """Rebuild the list, keeping the scroll position and keyboard focus.
+
+        Pass focus_id to focus that exercise and scroll it into view.
+        """
+        focus_index = self._focused_row_index()
+        # Focus moves when the old rows go away; don't let that scroll the list.
+        self._viewport.set_scroll_to_focus(False)
+        self._rebuild()
+
+        row = self._rows.get(focus_id) if focus_id is not None else None
+        reveal = row is not None
+        if row is None and focus_index is not None and self._rows:
+            rows = list(self._rows.values())
+            row = rows[min(focus_index, len(rows) - 1)]
+        if row is not None:
+            row.grab_focus()
+        self._finish_reload_after_layout(row if reveal else None)
+
+    def _focused_row_index(self) -> int | None:
+        root = self.get_root()
+        focus = root.get_focus() if root is not None else None
+        if focus is None:
+            return None
+        for i, row in enumerate(self._rows.values()):
+            if focus is row or focus.is_ancestor(row):
+                return i
+        return None
+
+    def _finish_reload_after_layout(self, reveal: Adw.ActionRow | None) -> None:
+        # The first tick runs before the new rows are laid out, the second after.
+        ticks = 0
+
+        def on_tick(_widget: Gtk.Widget, _clock: Gdk.FrameClock) -> bool:
+            nonlocal ticks
+            ticks += 1
+            if ticks < 2:
+                return GLib.SOURCE_CONTINUE
+            self._viewport.set_scroll_to_focus(True)
+            if reveal is not None and reveal.is_ancestor(self._viewport):
+                self._viewport.scroll_to(reveal, None)
+            return GLib.SOURCE_REMOVE
+
+        self._viewport.add_tick_callback(on_tick)
+
+    def _rebuild(self) -> None:
         clear_container(self._body)
+        self._rows = {}
         plan = self._db.get_workout_plan(self._workout_id)
         if plan is None:
             self.set_title("Workout")
@@ -208,6 +264,8 @@ class WorkoutDetailPage(Adw.NavigationPage):
             )
             row.add_controller(drop_tgt)
 
+            self._add_move_controls(row, ex.id, ex.name, i)
+
             del_btn = Gtk.Button()
             del_btn.set_icon_name("user-trash-symbolic")
             del_btn.set_valign(Gtk.Align.CENTER)
@@ -224,6 +282,7 @@ class WorkoutDetailPage(Adw.NavigationPage):
             n_sets = len(sets)
             row.set_subtitle(f"{n_sets} {'set' if n_sets == 1 else 'sets'}")
             list_box.append(row)
+            self._rows[ex.id] = row
 
         self._body.append(list_box)
 
@@ -504,6 +563,100 @@ class WorkoutDetailPage(Adw.NavigationPage):
 
         self._reload()
         return True
+
+    def _add_move_controls(
+        self, row: Adw.ActionRow, exercise_id: int, name: str, index: int
+    ) -> None:
+        """Add a menu and Alt+Up/Down as alternatives to drag and drop."""
+        actions = Gio.SimpleActionGroup()
+        shortcuts = Gtk.ShortcutController()
+        menu = Gio.Menu()
+        for action_name, label, step, accel in (
+            ("move-up", "Move Up", -1, "<Alt>Up"),
+            ("move-down", "Move Down", 1, "<Alt>Down"),
+        ):
+            action = Gio.SimpleAction.new(action_name, None)
+            action.set_enabled(self._move_target(index, step) is not None)
+            action.connect(
+                "activate",
+                lambda *_, d=step: self._move_exercise(exercise_id, d),
+            )
+            actions.add_action(action)
+            menu.append(label, f"exercise.{action_name}")
+            shortcuts.add_shortcut(
+                Gtk.Shortcut.new(
+                    Gtk.ShortcutTrigger.parse_string(accel),
+                    Gtk.NamedAction.new(f"exercise.{action_name}"),
+                )
+            )
+        row.insert_action_group("exercise", actions)
+        row.add_controller(shortcuts)
+
+        menu_btn = Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu)
+        menu_btn.set_valign(Gtk.Align.CENTER)
+        style_header_icon_button(
+            menu_btn,
+            tooltip=f"Move \u201c{name}\u201d",
+            accessible_name=f"Move {name}",
+        )
+        row.add_suffix(menu_btn)
+
+    def _move_target(self, index: int, step: int) -> int | None:
+        """Return the index to move to, or None if the exercise can't move."""
+        exercises = self._plan.exercises
+        target = index + step
+        if not 0 <= target < len(exercises):
+            return None
+
+        group = exercises[index].superset_group
+        target_group = exercises[target].superset_group
+        if group is not None:
+            # Superset exercises only move within their group.
+            return target if target_group == group else None
+
+        # Step over a whole superset rather than landing inside it.
+        if target_group is not None:
+            while (
+                0 <= target + step < len(exercises)
+                and exercises[target + step].superset_group == target_group
+            ):
+                target += step
+        return target
+
+    def _move_exercise(self, exercise_id: int, step: int) -> None:
+        exercises = self._plan.exercises
+        index = next(
+            (i for i, ex in enumerate(exercises) if ex.id == exercise_id), None
+        )
+        if index is None:
+            return
+        target = self._move_target(index, step)
+        if target is None:
+            return
+        try:
+            if exercises[index].superset_group is not None:
+                self._db.swap_exercise_order(
+                    self._workout_id, exercise_id, exercises[target].id
+                )
+            else:
+                self._db.move_exercise_to_position(
+                    self._workout_id, exercise_id, target
+                )
+        except ValueError as exc:
+            self._show_error(str(exc))
+            return
+        # Update the plan now so a quick second move starts from the new order.
+        # Reloading replaces the rows, so wait for the menu to finish closing.
+        self._plan = self._db.get_workout_plan(self._workout_id)
+        if self._pending_focus_id is None:
+            GLib.idle_add(self._reload_after_move)
+        self._pending_focus_id = exercise_id
+
+    def _reload_after_move(self) -> bool:
+        focus_id = self._pending_focus_id
+        self._pending_focus_id = None
+        self._reload(focus_id)
+        return GLib.SOURCE_REMOVE
 
     def _on_remove_exercise_clicked(self, exercise_id: int) -> None:
         dialog = Adw.AlertDialog()

@@ -27,6 +27,13 @@ class MainWindow(Adw.ApplicationWindow):
         self._nav.push(self._main_page)
         self._nav.connect("popped", self._on_nav_popped)
 
+        narrow = Adw.Breakpoint.new(
+            Adw.BreakpointCondition.parse("max-width: 550sp")
+        )
+        narrow.connect("apply", lambda _b: self._main_page.set_narrow(True))
+        narrow.connect("unapply", lambda _b: self._main_page.set_narrow(False))
+        self.add_breakpoint(narrow)
+
         self._allow_close = False
         self.connect("close-request", self._on_close_request)
 

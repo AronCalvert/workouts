@@ -459,7 +459,9 @@ class WorkoutRunPage(Adw.NavigationPage):
 
             set_list = create_boxed_listbox()
             for line in ex_lines:
-                row = Adw.ActionRow(title=f"Set {line.set_number}")
+                row = Adw.ActionRow(
+                    title=f"Set {line.set_number}", use_markup=False
+                )
                 row.set_subtitle(format_set_detail(line, self._prefs))
                 set_list.append(row)
             group_box.append(set_list)
